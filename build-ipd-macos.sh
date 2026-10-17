@@ -164,13 +164,13 @@ CFG="$DEST/configuration/config.ini"
 # Fold the backslash-continued osgi.bundles list onto one logical line, then
 # swap the win32 fragments for the cocoa one. e4.ui.swt.win32 and ui.win32 have
 # no cocoa counterparts in the Eclipse platform and are simply dropped.
+# Portable POSIX ERE only: macOS ships BSD sed, which has no \b and treats \t
+# inside a bracket expression as a literal backslash and 't'.
 awk '{ if (sub(/\\[ \t]*$/, "")) printf "%s", $0; else print }' "$CFG" \
-  | sed -e 's/,[ \t]*/,/g' \
+  | sed -E -e 's/,[[:space:]]*/,/g' \
         -e "s/org\.eclipse\.swt\.win32\.win32\.[A-Za-z0-9_]*/$SWT_BSN/" \
-        -e 's/org\.eclipse\.e4\.ui\.swt\.win32,//' \
-        -e 's/,org\.eclipse\.ui\.win32\b//' \
-        -e 's/org\.eclipse\.ui\.win32,//' \
-        -e 's/,\{2,\}/,/g' -e 's/,$//' > "$CFG.new"
+        -e 's/org\.eclipse\.(e4\.ui\.swt|ui)\.win32(@[^,]*)?(,|$)//g' \
+        -e 's/,{2,}/,/g' -e 's/,$//' > "$CFG.new"
 grep -q "$SWT_BSN" "$CFG.new" || die "config.ini rewrite failed: cocoa SWT fragment not listed"
 if grep -q 'win32' "$CFG.new"; then die "config.ini rewrite failed: win32 references remain"; fi
 mv "$CFG.new" "$CFG"
