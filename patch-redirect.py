@@ -12,8 +12,9 @@ operand stack is consumed identically; invokevirtual and invokestatic are both
 entries are appended; nothing existing is mutated. Fails unless exactly
 <expected-count> call sites were rewritten.
 
-Used by build-ipd-macos.sh for the dark-mode (Application.start) and
-save-name (FileSelectionDialog.getSelectionHelper) fixes.
+Used by build-ipd-macos.sh for the dark-mode (Application.start), save-name
+(FileSelectionDialog.getSelectionHelper) and Landmark Transaction Builder
+dropdown (LandmarkTransactionBuilderDialog.updateCombo) fixes.
 """
 import struct, sys
 
