@@ -466,6 +466,25 @@ else
   warn "python3 not found -- skipping the dark-mode and save-name fixes"
 fi
 
+# 8. The Landmark Transaction Builder's dropdowns drop the value just picked.
+#    updateCombo() refills the combo inside its own selection event; NSComboBox
+#    keeps the row selected, so Combo.select() returns early and the text that
+#    removeAll() blanked is never restored. MacCombo.select() puts it back.
+if command -v python3 >/dev/null 2>&1; then
+  [ -f "$SCRIPT_DIR/resources/MacCombo.class" ] || die "resources/MacCombo.class missing"
+  LTB="$WORK/djar/com/lawson/bpm/designer/editor/properties/dialogs/LandmarkTransactionBuilderDialog.class"
+  python3 "$SCRIPT_DIR/patch-redirect.py" "$LTB" "$LTB.new" \
+    updateCombo '(Lorg/eclipse/swt/widgets/Combo;[Ljava/lang/String;Ljava/lang/String;)V' \
+    org/eclipse/swt/widgets/Combo select '(I)V' \
+    com/lawson/bpm/designer/MacCombo '(Lorg/eclipse/swt/widgets/Combo;I)V' 1 \
+    || die "Landmark Transaction Builder dropdown patch failed"
+  mv "$LTB.new" "$LTB"
+  cp "$SCRIPT_DIR/resources/MacCombo.class" "$WORK/djar/com/lawson/bpm/designer/"
+  info "Landmark Transaction Builder dropdowns keep the picked value"
+else
+  warn "python3 not found -- skipping the Landmark Transaction Builder fix"
+fi
+
 ( cd "$WORK/djar" && rm -f "$DJAR" \
     && zip -qX "$DJAR" META-INF/MANIFEST.MF \
     && zip -qXr "$DJAR" . )

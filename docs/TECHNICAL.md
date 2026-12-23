@@ -275,6 +275,21 @@ its first argument. Same instruction size and stack shape, so no offsets or stac
 map frames move; the script fails unless it rewrote exactly the expected number
 of call sites.
 
+### Landmark Transaction Builder: picked values vanish
+
+Picking a Module, Object Name, Action and so on left the field blank.
+`LandmarkTransactionBuilderDialog.updateCombo()` refills each dropdown from inside
+its own selection event: `removeAll()`, `setItems()`, `select(i)`. `removeAll()`
+blanks the text. On cocoa, `NSComboBox` takes its selected row back as soon as the
+items are re-added during that event, so SWT's `select(i)` finds row `i` already
+selected and returns early, without restoring the text. The next refresh then reads
+the blank field, so the dependent dropdowns are affected too.
+
+`updateCombo()` now calls `MacCombo.select()` (another `patch-redirect.py` call-site
+redirect), which selects as before and then sets the text if it does not match the
+selected item. A scan of the designer plugin found no other method that calls all
+three on a combo.
+
 ### The login window hides behind the main window
 
 `SplashLoginHandler.renderLogin()` centres the login shell on
@@ -413,7 +428,7 @@ patch-browserswt.py    retargets the unsafe substring calls in BrowserSWT (SSO f
 patch-fgprocess.py     fixes the process-id separator used when saving .lpd files
 patch-variablepopup.py fixes the Ctrl+Space variable popup key test
 patch-loginshell.py    centres and raises the login window
-patch-redirect.py      redirects one call site to a helper (dark mode, save names)
+patch-redirect.py      redirects one call site to a helper (dark mode, save names, dropdowns)
 build-ipd-macos.sh     the port: unpack -> swap platform bits -> patch -> package
 make-icon.py           builds the app icon from the installer's InforIcon48x48.ico
 resources/             helper classes (+ .java sources) patched into the designer plugin
