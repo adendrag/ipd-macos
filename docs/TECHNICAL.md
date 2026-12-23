@@ -17,6 +17,9 @@ changes the code underneath it.
 
 - [What was actually Windows-specific](#what-was-actually-windows-specific)
 - [The code fixes](#the-code-fixes)
+- [Mac behaviour: MacIntegration](#mac-behaviour-macintegration)
+- [SWT versions](#swt-versions)
+- [How a build replaces an install](#how-a-build-replaces-an-install)
 - [Install location and macOS privacy (TCC)](#install-location-and-macos-privacy-tcc)
 - [Known gaps](#known-gaps)
 - [Rebuilding for a future IPD release](#rebuilding-for-a-future-ipd-release)
@@ -138,7 +141,11 @@ To debug this path, trace logging is enabled by *creating the file it writes to*
 touch ~/lawson-httpclient-trace.log ~/ipd-authenticator-trace.log
 ```
 
-Restart IPD and retry the login; both files then fill in.
+Restart IPD and retry the login; both files then fill in. They hold session
+tokens and are appended to for as long as they exist, so delete them when done.
+While they exist the launcher makes them readable only by you and notes in
+`ipdesigner.log` that tracing is on. Earlier launchers also copied them into
+`logs/` at every start; the launcher now deletes any such copies.
 
 ### CloudSuite SSO: BrowserSWT and WebKit
 
@@ -307,6 +314,77 @@ area, and raises it with `moveAbove`/`setActive`/`forceActive`. Note the origina
 centred using the *splash image's* bounds (473x446) as a stand-in for the window
 size, which is another reason the placement was never quite right.
 
+## Mac behaviour: MacIntegration
+
+`MacAppearance.createDisplay()` already runs once at startup with the new
+`Display`, so it also calls `MacIntegration.install(display)`. That adds the
+following through display filters and SWT's public API, with no further bytecode
+patches:
+
+- **Delete key.** IPD's tables and trees test for `SWT.DEL` (127), but the Mac
+  Delete key sends Backspace (8). Backspace is turned into DEL when a table, tree
+  or diagram has focus. Text fields still get Backspace.
+- **Cmd+A.** Infor's form toolkit handles only Ctrl+A. Cmd+A now selects all in
+  text fields, the script editors and combo boxes.
+- **Application menu.** About, Settings and Quit in the `IPDesigner` menu run
+  IPD's own commands, and the duplicates in IPD's menus are removed. This uses
+  `Display.getSystemMenu()`, so `org.eclipse.ui.cocoa` is not needed.
+- **Login at startup.** Infor draws its login on the Eclipse splash screen, which
+  needs the native launcher this port does not use. The same login window that
+  Tools → Login opens is shown once the workbench is up. It is skipped when IPD is
+  opened with a file, or when `bpm.properties` has `mac.loginAtStartup=false`.
+- **Opening `.lpd` files.** `Info.plist` declares the type, and files arrive
+  through `SWT.OpenDocument` or as command-line arguments.
+- **Export Diagram.** `DiagramExporter` paints the whole diagram, including parts
+  scrolled out of view, at 2x. The PDF is one page holding that picture, so its
+  text cannot be selected.
+- **Pinch to zoom.** Magnify gestures drive the editor's own `ZoomManager` and keep
+  the point under your fingers still.
+
+These do nothing off macOS unless `-Dipd.mac.force=true` is set. That was used to
+test them in the real application on Linux with GTK SWT. What that cannot prove is
+how cocoa delivers the events: the application menu, Finder's open event and the
+trackpad gesture still need checking on a Mac.
+
+After editing a helper, run `./compile-helpers.sh /path/to/IPDesigner` and commit
+the updated `.class` files.
+
+## SWT versions
+
+`fetch-swt.command` downloads SWT 4.33, which matches IPD's Eclipse. Two things are
+handled by `patch-swt.py`:
+
+- **Text highlight on macOS 26.1 and later.** SWT before 4.38 draws the selection
+  highlight with a width of `0x7fffffff`, which newer macOS no longer draws. The
+  build changes that constant to `1.0e7` in both copies of SWT, and skips it for
+  versions that already have the upstream fix.
+- **Newer SWT.** The macOS fragment requires an `org.eclipse.swt` host bundle of a
+  matching version, so swapping the fragment alone leaves an app that cannot start.
+  When the SWT you supply is newer, the build raises the host's version to match.
+
+To use a newer SWT, download its `swt-*-cocoa-macosx-<arch>.zip` into `vendor/` and
+pass it with `--swt-zip`. `update-ipd.sh` keeps using the same archive afterwards.
+4.42 builds this way, but 4.33 is the version IPD was made for.
+
+## How a build replaces an install
+
+The build works in a temporary folder beside `--dest` and swaps it in only when
+every step has succeeded, so a failed build leaves the old install untouched. It
+stops before changing anything if the destination has files but is not an IPD
+install, if it is a link, or if IPD is running from it.
+
+The old install becomes `<dest>.previous`, replacing any earlier one. Its app is
+renamed `IPDesigner.app.off` so Finder does not offer two. `bpm.properties`,
+`workspace/`, anything you added at the top level and any `.lpd` you added or edited
+are copied to the new install. An edited sample is saved as `name (previous).lpd`.
+Changes to other files inside the install are not carried over; look for them in
+`<dest>.previous`.
+
+`.ipd-macos-build` in the install records the installer and SWT it was built from.
+`update-ipd.sh` reads it; for older installs it uses the version in
+`lib/jar/bpm-commons.jar`. A rollback swaps the two folders and copies your current
+connections, workspace and added files across first.
+
 ## Install location and macOS privacy (TCC)
 
 **Not under `~/Documents` or `~/Desktop`.** Those are TCC-protected: launched from
@@ -320,9 +398,6 @@ terminal's permissions, which makes this look baffling.
 (and falls back to the `--built-at` path). The shim now checks it can write to
 the install folder before launching and explains this in a dialog if it can't.
 
-Rebuilding over an existing install preserves `bpm.properties` and `workspace/`,
-so server connections survive an upgrade.
-
 ## Known gaps
 
 Things that work on Windows and do not here. None of them block normal flow
@@ -334,20 +409,6 @@ design, and each is fixable if it ever bites:
   so the modern equivalents should be unaffected. Build with
   `--keep-windows-bits` to stash the executables under `IPDesigner/windows-only/`
   if you want to run them through Parallels/Wine.
-- **No login prompt at startup.** Infor renders the login UI *on the Eclipse
-  splash screen* (`SplashLoginHandler extends AbstractSplashHandler`). The splash
-  is drawn by Eclipse's native launcher, which this port does not use — it starts
-  Equinox through `org.eclipse.equinox.launcher_*.jar` directly — so the handler
-  never fires and IPD comes up offline. **Use Tools → Login instead**: it runs the
-  same `SplashLoginHandler` through `LoginAction`, and `renderLogin()` builds its
-  own shell, so the identical dialog appears with the connection dropdown, Add
-  Connection, user/password and Work Offline. Restoring the startup splash means
-  shipping the `org.eclipse.equinox.launcher.cocoa.macosx.<arch>` fragment for its
-  JNI splash bridge and passing `-showsplash`.
-- **macOS application-menu integration.** `org.eclipse.ui.cocoa` (the counterpart
-  to the dropped `org.eclipse.ui.win32`) is not bundled, so About/Preferences/Quit
-  live in the app's own menus rather than the `IPDesigner` menu. Cosmetic. To fix,
-  drop that fragment into `plugins/` and add it to `osgi.bundles`.
 - **Equinox secure storage** falls back to a master-password prompt instead of the
   OS keystore, since `org.eclipse.equinox.security.win32` has no replacement here.
   IPD keeps credentials in `bpm.properties`, so this should never surface. The
@@ -367,13 +428,14 @@ product version from the payload rather than hardcoding them, so:
 ```
 
 should just work as long as Infor stays on Eclipse 4.33. If they move to a newer
-Eclipse, refresh `vendor/` with the matching SWT build — the version is visible in
+Eclipse, get the matching SWT build — the version is visible in
 `plugins/org.eclipse.swt_*.jar` — by editing the drop URL in `fetch-swt.command`.
-Both hard assumptions (the SWT version and the `\plugins` constant) are checked at
-build time and fail loudly.
+The code patches are checked at build time and fail loudly if Infor's code changed.
+An SWT older than the one IPD ships is not detected.
 
 Useful flags: `--dest DIR` (default `./IPDesigner`), `--arch aarch64|x86_64`
-(default: this machine), `--keep-windows-bits`, and `--built-at DIR` — the
+(default: this machine), `--swt-zip FILE`,
+`--keep-windows-bits`, and `--built-at DIR` — the
 absolute path the install will actually run from, baked into the launcher so a
 relocated `.app` can still find its tree. It defaults to `--dest` and only needs
 setting when the build runs somewhere that sees the disk at a different mount
@@ -428,10 +490,16 @@ patch-browserswt.py    retargets the unsafe substring calls in BrowserSWT (SSO f
 patch-fgprocess.py     fixes the process-id separator used when saving .lpd files
 patch-variablepopup.py fixes the Ctrl+Space variable popup key test
 patch-loginshell.py    centres and raises the login window
+patch-swt.py           text highlight fix, and support for newer SWT versions
 patch-redirect.py      redirects one call site to a helper (dark mode, save names, dropdowns)
 build-ipd-macos.sh     the port: unpack -> swap platform bits -> patch -> package
+update-ipd.sh          updates an install, or rolls it back
+install-lib.sh         functions shared by the two scripts above
+lpd-tool.py            checks and compares .lpd files
+compile-helpers.sh     recompiles resources/*.java after an edit
 make-icon.py           builds the app icon from the installer's InforIcon48x48.ico
 resources/             helper classes (+ .java sources) patched into the designer plugin
+tests/                 tests for lpd-tool.py (python3 -m unittest discover tests)
 docs/                  this file
 vendor/                downloaded SWT archives (created by fetch-swt.command; not committed)
 IPDesigner/            build output (not committed)
