@@ -26,6 +26,14 @@ and the build converts it on your machine.
 - Downloading and uploading processes with **Tools → Manage Processes**
 - The **Ctrl+Space** variable popup in expression editors
 - A consistent light appearance, even when macOS is in Dark Mode
+- The Mac Delete key, **Cmd+A**, and About, Settings and Quit in the
+  **IPDesigner** menu
+- Opening `.lpd` files from Finder, by double-click or by dragging onto the app
+- **File → Export Diagram…** saves the whole process diagram as a PNG or PDF
+- Pinch to zoom on the diagram
+
+The Mac menu, Finder and pinch features are new and have so far been tested
+only through a Linux build of the same app, not on a Mac.
 
 A few Windows-only extras don't work. They're listed under
 [Known gaps](docs/TECHNICAL.md#known-gaps).
@@ -36,7 +44,7 @@ A few Windows-only extras don't work. They're listed under
 - A **Java 21 JDK**, such as [Temurin 21](https://adoptium.net/) or Amazon
   Corretto 21 (`brew install --cask temurin@21`)
 - The IPD installer from Infor, for example `IPD_2026.08.03..69.jar`
-- `python3` and `perl` (python3 comes with the Xcode Command Line Tools:
+- `python3` and `perl`, both required (python3 comes with the Xcode Command Line Tools:
   `xcode-select --install`)
 - An internet connection for the one-time download of the macOS SWT library
   from eclipse.org (about 9 MB)
@@ -60,7 +68,8 @@ A few Windows-only extras don't work. They're listed under
 
    If you leave out `--jar`, the script uses the newest `IPD_*.jar` in this
    folder or the one above it. If you leave out `--dest`, it builds into
-   `./IPDesigner`.
+   `./IPDesigner`. The build only replaces a folder that is new, empty or
+   already an IPDesigner install. It refuses anything else.
 
 3. Open `/Applications/IPDesigner/IPDesigner.app`. Drag it to the Dock to keep
    it there.
@@ -73,8 +82,9 @@ afterwards, move the **whole folder**, not just the `.app`.
 
 ## First run and signing in
 
-IPD starts in offline mode. To connect to a server, choose **Tools → Login**,
-add or pick a connection, and sign in. CloudSuite opens its sign-in page in a
+The login window opens when IPD starts. Add or pick a connection and sign in, or
+choose to work offline and use **Tools → Login** later. To stop it opening at
+startup, add `mac.loginAtStartup=false` to `bpm.properties`. CloudSuite opens its sign-in page in a
 browser window.
 
 Connection settings are saved in `bpm.properties` in the install folder, in the
@@ -83,15 +93,36 @@ copy its `login.*` lines into that file.
 
 ## Updating
 
-When Infor releases a new IPD version, run the build again with the new
-installer and the same `--dest`:
+When Infor releases a new IPD version, quit IPDesigner, download the installer
+to `~/Downloads` or this folder, and run:
 
 ```sh
-./build-ipd-macos.sh --jar /path/to/IPD_new.jar --dest /Applications/IPDesigner
+./update-ipd.sh
 ```
 
-Your `bpm.properties` and `workspace/` folder are kept, so connections and
-settings carry over.
+It finds your install in `/Applications` or `~/Applications` and rebuilds it from
+the newest installer. Pass `--dest` if your install is somewhere else.
+
+- `./update-ipd.sh --check` only shows what is installed and what is available.
+- `./update-ipd.sh --rollback` goes back to the version you had before.
+- `./update-ipd.sh --force` rebuilds the version you already have, for example
+  after pulling changes to this project.
+
+Your connections, `workspace/` and any files you added are kept. If you edited one
+of Infor's sample processes, your copy is saved next to it as
+`name (previous).lpd`. The old install stays in `IPDesigner.previous` until the
+next update. It holds a copy of your connections, so delete it when you no longer
+need it.
+
+## Checking and comparing processes
+
+`lpd-tool.py` works on `.lpd` files without opening IPD, and never changes them:
+
+```sh
+./lpd-tool.py check MyProcess.lpd      # find problems before you upload
+./lpd-tool.py diff old.lpd new.lpd     # list what changed between two versions
+./lpd-tool.py git-setup ~/my-flows     # make "git diff" readable in that repository
+```
 
 ## Troubleshooting
 
@@ -106,7 +137,7 @@ first.
 - **Sign-in fails.** Create `~/lawson-httpclient-trace.log` and
   `~/ipd-authenticator-trace.log` (for example with `touch`), restart, and try
   again. Both files then show the real error. Delete them afterwards, because
-  they contain session tokens.
+  they contain session tokens and keep growing for as long as they exist.
 
 More cases are covered in the
 [technical notes](docs/TECHNICAL.md#troubleshooting).
