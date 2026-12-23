@@ -10,6 +10,9 @@
 # Defaults: newest IPD_*.jar found next to this script (or one level up),
 # this machine's CPU arch, and ./IPDesigner as the destination.
 #
+# The build happens in a temporary folder beside DIR and replaces DIR only once it
+# has succeeded. The install that was there is kept as DIR.previous.
+#
 # Prerequisites: ./vendor/swt-*-cocoa-macosx-<arch>.zip (run ./fetch-swt.command).
 #
 set -euo pipefail
@@ -20,6 +23,7 @@ warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/install-lib.sh"
 JAR=""; DEST=""; ARCH=""; SWTZIP=""; KEEP_WIN=0; BUILT_AT=""
 
 while [ $# -gt 0 ]; do
@@ -30,7 +34,7 @@ while [ $# -gt 0 ]; do
     --swt-zip)   SWTZIP="$2"; shift 2;;
     --built-at)  BUILT_AT="$2"; shift 2;;
     --keep-windows-bits) KEEP_WIN=1; shift;;
-    -h|--help)   sed -n '3,16p' "$0"; exit 0;;
+    -h|--help)   sed -n '3,19p' "$0"; exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -52,12 +56,14 @@ fi
 
 [ -n "$DEST" ] || DEST="$SCRIPT_DIR/IPDesigner"
 case "$DEST" in /*) ;; *) DEST="$PWD/$DEST";; esac
+while [ "$DEST" != / ] && [ "${DEST%/}" != "$DEST" ]; do DEST="${DEST%/}"; done
 # Absolute path baked into the launcher so a relocated .app can still find the
 # tree. Defaults to DEST, but when the build runs somewhere that sees this disk
 # at a different mount point, --built-at supplies the path the app will run at.
 [ -n "$BUILT_AT" ] || BUILT_AT="$DEST"
 
-for t in unzip zip perl awk sed; do command -v "$t" >/dev/null || die "required tool missing: $t"; done
+# python3 is not optional: without its patches IPD writes corrupt .lpd files.
+for t in unzip zip perl awk sed python3; do command -v "$t" >/dev/null || die "required tool missing: $t"; done
 
 say "Infor Process Designer -> macOS"
 info "installer : $JAR"
@@ -66,7 +72,32 @@ info "arch      : $ARCH"
 info "dest      : $DEST"
 [ "$BUILT_AT" = "$DEST" ] || info "runs at   : $BUILT_AT"
 
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+# ----------------------------------------------------- destination safety ---
+# The destination gets replaced, so it must be new, empty, or an IPD install.
+[ -L "$DEST" ] && die "$DEST is a link -- pass the real folder as --dest"
+if [ -e "$DEST" ]; then
+  [ -d "$DEST" ] || die "$DEST is not a folder"
+  if [ -n "$(ls -A "$DEST" | grep -v '^\.DS_Store$' || true)" ] && ! is_ipd_install "$DEST"; then
+    die "$DEST already has files in it and is not an IPDesigner install.
+    Nothing was changed. Pass a folder for IPDesigner itself, for example:
+      --dest '$DEST/IPDesigner'"
+  fi
+fi
+if ipd_running "$BUILT_AT"; then
+  die "IPDesigner is running from $BUILT_AT -- quit it first (nothing was changed)"
+fi
+
+FINAL="$DEST"
+PREVIOUS="$FINAL.previous"
+if [ -e "$PREVIOUS" ] && ! is_ipd_install "$PREVIOUS"; then
+  die "$PREVIOUS exists and is not an IPDesigner install -- move it away first (nothing was changed)"
+fi
+mkdir -p "$(dirname "$FINAL")" || die "could not create $(dirname "$FINAL")"
+WORK="$(mktemp -d)"
+DEST="$(mktemp -d "$(dirname "$FINAL")/.ipd-build.XXXXXX")" \
+  || die "cannot write to $(dirname "$FINAL") (nothing was changed)"
+chmod 755 "$DEST"
+trap 'rm -rf "$WORK" "$DEST"' EXIT
 
 # ------------------------------------------------------------- unpacking ---
 say "Unpacking installer payload"
@@ -80,43 +111,22 @@ info "product version $PRODVER"
 
 # The installer ships platform-neutral payload dirs plus *.Win64 overlays.
 # We take only the neutral ones and supply macOS parts ourselves.
-# A rebuild must never cost the user their server connections or workspace --
-# Infor's own updater preserves these too.
-KEEP="$WORK/keep"; mkdir -p "$KEEP"
-if [ -f "$DEST/bpm.properties" ]; then
-  cp "$DEST/bpm.properties" "$KEEP/bpm.properties"
-  say "Preserving existing bpm.properties (server connections)"
-fi
-if [ -d "$DEST/workspace" ]; then
-  cp -R "$DEST/workspace" "$KEEP/workspace"
-  info "preserving existing workspace"
-fi
-
 say "Assembling install tree"
-# Clear the contents rather than the directory itself: DEST can be a mount point
-# or otherwise undeletable, and only what is inside it should be replaced.
-if [ -d "$DEST" ]; then
-  find "$DEST" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
-  [ -z "$(ls -A "$DEST" 2>/dev/null)" ] || die "could not clear $DEST -- quit IPDesigner if it is running, then retry (nothing was changed)"
-else
-  mkdir -p "$DEST" || die "could not create $DEST"
-fi
 cp -R "$P/PFDDIR.ipd.files/." "$DEST/"
 cp -R "$P/PFDDIR.ipd.lib.files/lib"        "$DEST/lib"
 cp -R "$P/PFDDIR.ipd.plugins.files/plugins" "$DEST/plugins"
 [ -d "$P/PFDDIR.ipd.plugins.files/workspace" ] && cp -R "$P/PFDDIR.ipd.plugins.files/workspace" "$DEST/workspace"
 [ -d "$P/PFDDIR.ipd.sample.files/samples" ]    && cp -R "$P/PFDDIR.ipd.sample.files/samples"    "$DEST/samples"
 mkdir -p "$DEST/workspace" "$DEST/logs"
-if [ -f "$KEEP/bpm.properties" ]; then
-  cp "$KEEP/bpm.properties" "$DEST/bpm.properties"
-  # Belt and braces: if a later build step ever aborts after the tree is laid
-  # down but before this point, the connections are still recoverable on disk.
-  cp "$KEEP/bpm.properties" "$DEST/bpm.properties.bak"
-  info "restored bpm.properties (backup at bpm.properties.bak)"
+# A rebuild must never cost the user their server connections or workspace --
+# Infor's own updater preserves these too.
+if [ -f "$FINAL/bpm.properties" ]; then
+  cp -p "$FINAL/bpm.properties" "$DEST/bpm.properties"
+  info "kept bpm.properties (server connections)"
 fi
-if [ -d "$KEEP/workspace" ]; then
-  rm -rf "$DEST/workspace"; cp -R "$KEEP/workspace" "$DEST/workspace"
-  info "restored workspace"
+if [ -d "$FINAL/workspace" ]; then
+  rm -rf "$DEST/workspace"; cp -Rp "$FINAL/workspace" "$DEST/workspace"
+  info "kept workspace"
 fi
 
 # --------------------------------------------------- strip Windows-only ----
@@ -156,6 +166,23 @@ mkdir -p "$DEST/lib/swt"
 SWT_LIB_JAR="$(basename "$SWTZIP" .zip).jar"
 cp "$SWTJAR" "$DEST/lib/swt/$SWT_LIB_JAR"
 info "$SWT_BSN $SWT_VER"
+
+# The SWT classes live in the platform fragment; its host bundle is little more than
+# a manifest. A newer fragment refuses an older host and the app then has no SWT at
+# all, so raise the host's version to match (what Eclipse itself ships per release).
+SWT_HOST="$(ls -1 "$DEST"/plugins/org.eclipse.swt_*.jar 2>/dev/null | head -1 || true)"
+[ -n "$SWT_HOST" ] || die "org.eclipse.swt host bundle not found"
+HOST_VER="$(unzip -p "$SWT_HOST" META-INF/MANIFEST.MF | tr -d '\r' | awk -F': ' '/^Bundle-Version:/{print $2}')"
+if [ "$HOST_VER" != "$SWT_VER" ]; then
+  python3 "$SCRIPT_DIR/patch-swt.py" host "$SWT_HOST" "$DEST/plugins/org.eclipse.swt_${SWT_VER}.jar" "$SWT_VER" \
+    || die "could not match the SWT host bundle to $SWT_VER"
+  rm -f "$SWT_HOST"
+  info "SWT host bundle raised from $HOST_VER to $SWT_VER"
+fi
+# macOS 26.1 stopped drawing multi-line text selections in SWT before 3.132.
+for j in "$DEST/plugins/${SWT_BSN}_${SWT_VER}.jar" "$DEST/lib/swt/$SWT_LIB_JAR"; do
+  python3 "$SCRIPT_DIR/patch-swt.py" selection "$j" || die "SWT text selection patch failed"
+done
 
 # --------------------------------------------- rewrite OSGi bundle list ----
 say "Rewriting configuration/config.ini for cocoa"
@@ -436,7 +463,8 @@ fi
 #    then appends it again. MacFileDialogs strips the extension from the default
 #    name once the filter is set, and collapses a doubled one in what comes back.
 if command -v python3 >/dev/null 2>&1; then
-  for h in MacAppearance.class MacFileDialogs.class; do
+  for h in MacAppearance.class MacFileDialogs.class MacIntegration.class 'MacIntegration$1.class' \
+           'MacIntegration$2.class' DiagramExporter.class; do
     [ -f "$SCRIPT_DIR/resources/$h" ] || die "resources/$h missing"
   done
   APC="$WORK/djar/com/lawson/bpm/designer/Application.class"
@@ -446,8 +474,10 @@ if command -v python3 >/dev/null 2>&1; then
     com/lawson/bpm/designer/MacAppearance '()Lorg/eclipse/swt/widgets/Display;' 1 \
     || die "Application appearance patch failed"
   mv "$APC.new" "$APC"
-  cp "$SCRIPT_DIR/resources/MacAppearance.class" "$WORK/djar/com/lawson/bpm/designer/"
+  cp "$SCRIPT_DIR"/resources/MacAppearance.class "$SCRIPT_DIR"/resources/MacIntegration*.class \
+     "$SCRIPT_DIR"/resources/DiagramExporter.class "$WORK/djar/com/lawson/bpm/designer/"
   info "light (Aqua) appearance forced for native widgets"
+  info "Mac keys, app menu, Finder open, pinch zoom, diagram export, startup login"
 
   FSD="$WORK/djar/com/lawson/bpm/designer/util/FileSelectionDialog.class"
   FSDSIG='(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;'
@@ -523,6 +553,8 @@ if [ ! -d "$PFDDIR/plugins" ] && [ -d "$BUILT_AT/plugins" ]; then PFDDIR="$BUILT
 LOG="$PFDDIR/logs/ipdesigner.log"
 
 mkdir -p "$PFDDIR/logs" "$PFDDIR/workspace" 2>/dev/null
+# Keep one older log once this one passes 5 MB.
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 5242880 ]; then mv -f "$LOG" "$LOG.1"; fi
 # Start logging on line one. Launched from Finder there is no console, and every
 # failure worth diagnosing happens before the JVM starts.
 if [ -t 1 ]; then exec > >(tee -a "$LOG") 2>&1; else exec >>"$LOG" 2>&1; fi
@@ -606,12 +638,14 @@ fi
 LAUNCHER="$(ls -1 "$PFDDIR"/plugins/org.eclipse.equinox.launcher_*.jar 2>/dev/null | head -1)"
 [ -n "$LAUNCHER" ] || fail "Equinox launcher jar missing from $PFDDIR/plugins -- the install tree looks incomplete. Re-run build-ipd-macos.sh."
 
-# Infor's trace logs land in $HOME; copy any from the previous run into the
-# install's logs/ so a failure is diagnosable from one place.
+# Sign-in tracing (~/lawson-httpclient-trace.log and ~/ipd-authenticator-trace.log)
+# records session tokens. Earlier launchers copied those files here on every start;
+# remove the copies, and keep the originals readable by their owner only.
+rm -f "$PFDDIR"/logs/lawson-httpclient-trace-*.log "$PFDDIR"/logs/ipd-authenticator-trace-*.log
 for t in "$HOME/lawson-httpclient-trace.log" "$HOME/ipd-authenticator-trace.log"; do
-  [ -s "$t" ] || continue
-  cp "$t" "$PFDDIR/logs/$(basename "$t" .log)-$(date '+%Y%m%d-%H%M%S').log" 2>/dev/null \
-    && echo "-- captured previous $(basename "$t")"
+  [ -f "$t" ] || continue
+  chmod 600 "$t" 2>/dev/null
+  echo "-- sign-in tracing is ON: $t holds session tokens, delete it when you are done"
 done
 
 echo "-- launcher $(basename "$LAUNCHER")"
@@ -692,6 +726,25 @@ cat > "$APP/Contents/Info.plist" <<PLISTEOF
   <key>LSMinimumSystemVersion</key>    <string>11.0</string>
   <key>NSHighResolutionCapable</key>   <true/>
   <key>NSRequiresAquaSystemAppearance</key><true/>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>      <string>Infor process</string>
+      <key>CFBundleTypeRole</key>      <string>Editor</string>
+      <key>LSHandlerRank</key>         <string>Owner</string>
+      <key>LSItemContentTypes</key>    <array><string>com.lawson.bpm.lpd</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>      <string>com.lawson.bpm.lpd</string>
+      <key>UTTypeDescription</key>     <string>Infor process</string>
+      <key>UTTypeConformsTo</key>      <array><string>public.xml</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>lpd</string></array></dict>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLISTEOF
@@ -737,6 +790,49 @@ $STRAY"
 NDESIGNER="$(ls -1 "$DEST"/plugins/com.lawson.bpm.designer_*.jar 2>/dev/null | wc -l | tr -d ' ')"
 [ "$NDESIGNER" = "1" ] || die "expected exactly one com.lawson.bpm.designer_*.jar in plugins/, found $NDESIGNER"
 info "one designer bundle, no stray files"
+
+# ------------------------------------------------------- user's own files --
+if [ -d "$FINAL" ]; then
+  say "Carrying over your own files"
+  carry_over "$FINAL" "$DEST" previous
+fi
+
+# What was built, from what: read by update-ipd.sh.
+{
+  echo "installer=$(basename "$JAR")"
+  echo "swt=$SWT_VER"
+  echo "swtzip=$(basename "$SWTZIP")"
+  echo "arch=$ARCH"
+  echo "built=$(date '+%Y-%m-%d %H:%M:%S')"
+  echo "port=$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+} > "$DEST/.ipd-macos-build"
+
+# ----------------------------------------------------------------- swap ----
+say "Putting the new build in place"
+if is_ipd_install "$FINAL"; then
+  rm -rf "$PREVIOUS"
+  mv "$FINAL" "$PREVIOUS" || die "could not move $FINAL aside (nothing was changed)"
+  # These copies of sign-in traces hold session tokens; older launchers made them.
+  rm -f "$PREVIOUS"/logs/lawson-httpclient-trace-*.log "$PREVIOUS"/logs/ipd-authenticator-trace-*.log
+  # Two apps with one bundle id confuse Finder and "open"; this one is a spare.
+  [ ! -d "$PREVIOUS/IPDesigner.app" ] || mv "$PREVIOUS/IPDesigner.app" "$PREVIOUS/IPDesigner.app.off"
+  if ! mv "$DEST" "$FINAL"; then
+    [ ! -d "$PREVIOUS/IPDesigner.app.off" ] || mv "$PREVIOUS/IPDesigner.app.off" "$PREVIOUS/IPDesigner.app"
+    mv "$PREVIOUS" "$FINAL"
+    die "could not move the new build into place -- the old install was put back"
+  fi
+  info "the old install is at $PREVIOUS (./update-ipd.sh --rollback restores it)"
+elif [ -d "$FINAL" ]; then
+  # Empty, and possibly a mount point that cannot be renamed: fill it instead.
+  cp -Rp "$DEST/." "$FINAL/" || die "could not copy the build into $FINAL"
+else
+  mv "$DEST" "$FINAL" || die "could not move the build to $FINAL"
+fi
+DEST="$FINAL"; APP="$DEST/IPDesigner.app"
+trap 'rm -rf "$WORK"' EXIT
+# Tell Finder about the app so .lpd files offer it.
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+[ ! -x "$LSREG" ] || "$LSREG" -f "$APP" >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------- done -----
 say "Done"

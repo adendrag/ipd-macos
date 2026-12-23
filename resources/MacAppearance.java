@@ -33,6 +33,7 @@ public final class MacAppearance {
 
     public static Display createDisplay() {
         Display display = PlatformUI.createDisplay();
+        MacIntegration.install(display);
         if (!"cocoa".equals(SWT.getPlatform()) || Boolean.getBoolean("ipd.followSystemAppearance")) {
             return display;
         }

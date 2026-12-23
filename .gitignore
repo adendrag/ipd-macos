@@ -1,5 +1,8 @@
 # Build output (regenerate with ./build-ipd-macos.sh)
 IPDesigner/
+IPDesigner.previous/
+IPDesigner.swap.*/
+.ipd-build.*/
 
 # Downloaded SWT archives (fetch with ./fetch-swt.command)
 vendor/
